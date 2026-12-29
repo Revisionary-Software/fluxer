@@ -26,7 +26,7 @@ jobs:
         id: meta
         run: |
           SHORT_SHA="${GITHUB_SHA::8}"
-          echo "tags=ghcr.io/revisionary-software/fluxer:2026.1229.53243-rev.${SHORT_SHA},ghcr.io/revisionary-software/fluxer:revisionary" >> "$GITHUB_OUTPUT"
+          echo "tags=ghcr.io/revisionary-software/fluxer-server:2026.1229.53243-rev.${SHORT_SHA},ghcr.io/revisionary-software/fluxer-server:revisionary" >> "$GITHUB_OUTPUT"
 
       - name: Build and push
         uses: docker/build-push-action@v6

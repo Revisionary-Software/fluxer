@@ -18,6 +18,10 @@ RUN pnpm --filter fluxer_api run build
 
 FROM ghcr.io/fluxerapp/fluxer:2026.1229.53243@sha256:bb6e33e70e8b137cd26ce65cc352ccf380b94b204f400f97b219b308acd39b74
 
+LABEL org.opencontainers.image.source="https://github.com/Revisionary-Software/fluxer"
+LABEL org.opencontainers.image.licenses="AGPL-3.0-or-later"
+LABEL org.opencontainers.image.description="Revisionary Fluxer build with admin avatar API and OIDC picture sync"
+
 USER root
 RUN rm -rf /opt/fluxer/current/api/dist
 COPY --from=builder --chown=root:root /usr/src/app/fluxer_api/dist /opt/fluxer/current/api/dist
