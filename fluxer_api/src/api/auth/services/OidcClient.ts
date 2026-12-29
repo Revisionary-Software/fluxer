@@ -360,3 +360,47 @@ export async function fetchUserInfo(
 		throw new ProviderExchangeError('userinfo_unparseable');
 	}
 }
+
+const ALLOWED_AVATAR_CONTENT_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const PROVIDER_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+
+export async function fetchProviderAvatar(
+	pictureUrl: string,
+	allowedOrigins: ReadonlyArray<string>,
+): Promise<string | null> {
+	let parsed: URL;
+	try {
+		parsed = new URL(pictureUrl);
+	} catch {
+		return null;
+	}
+	if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !allowedOrigins.includes(parsed.origin)) {
+		return null;
+	}
+	const resp = await sendProviderRequest({
+		url: parsed.toString(),
+		method: 'GET',
+		headers: {Accept: 'image/*'},
+		timeout: ms('10 seconds'),
+		serviceName: 'sso_avatar',
+	});
+	if (resp.status < 200 || resp.status >= 300) {
+		FetchUtils.discardResponseBody(resp.stream, resp.status);
+		return null;
+	}
+	const mediaType = (resp.headers.get('content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
+	if (!ALLOWED_AVATAR_CONTENT_TYPES.has(mediaType)) {
+		FetchUtils.discardResponseBody(resp.stream, resp.status);
+		return null;
+	}
+	const bytes = await FetchUtils.streamToBufferWithLimit(resp.stream, {
+		maxBytes: PROVIDER_AVATAR_MAX_BYTES,
+		headers: resp.headers,
+		url: parsed.toString(),
+		description: 'OIDC provider avatar',
+	});
+	if (bytes.byteLength === 0) {
+		return null;
+	}
+	return `data:${mediaType};base64,${Buffer.from(bytes).toString('base64')}`;
+}

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+FROM node:26.15.1-trixie-slim@sha256:733cc443cf6497f7bbaa3e522c0367f36a806b53713eae68cbc28bfbc5e8849b AS builder
+
+WORKDIR /usr/src/app
+
+RUN npm install -g pnpm@11.27.0
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY tsconfigs ./tsconfigs
+COPY patches ./patches
+COPY fluxer_common/js ./fluxer_common/js
+COPY fluxer_api ./fluxer_api
+COPY tools ./tools
+
+RUN pnpm install --frozen-lockfile --ignore-scripts
+RUN pnpm --filter fluxer_api run typecheck
+RUN pnpm --filter fluxer_api run build
+
+FROM ghcr.io/fluxerapp/fluxer:2026.1229.53243@sha256:bb6e33e70e8b137cd26ce65cc352ccf380b94b204f400f97b219b308acd39b74
+
+USER root
+RUN rm -rf /opt/fluxer/current/api/dist
+COPY --from=builder --chown=root:root /usr/src/app/fluxer_api/dist /opt/fluxer/current/api/dist
+USER 65532:65532

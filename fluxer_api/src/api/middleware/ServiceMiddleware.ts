@@ -656,6 +656,7 @@ class RequestServices implements RequestScopedServices {
 				gatewayService: this.gatewayService,
 			},
 			getGuildRepository(),
+			getEntityAssetService(),
 		);
 		return this.cachedSsoService;
 	}

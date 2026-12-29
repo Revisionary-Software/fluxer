@@ -6,6 +6,7 @@ import type {AdminAuditService} from '@app/api/admin/services/AdminAuditService'
 import {confirmEmailOwnership} from '@app/api/auth/EmailOwnership';
 import {createUserID, type UserID} from '@app/api/BrandedTypes';
 import {LocalDate} from '@app/api/database/LocalDate';
+import type {UserRow} from '@app/api/database/types/UserTypes';
 import type {EnforcementDecisionRow} from '@app/api/database/types/EnforcementTypes';
 import type {EnforcementActor} from '@app/api/enforcement/EnforcementActor';
 import {decisionAuditMetadata, type EnforcementDecisionService} from '@app/api/enforcement/EnforcementDecisionService';
@@ -28,6 +29,7 @@ import type {UserAccountSettingsService} from '@app/api/user/services/UserAccoun
 import {assertNoDiscriminatorChange} from '@app/api/user/UniqueUsernames';
 import {renameUser} from '@app/api/user/UserRename';
 import {BELOW_MINIMUM_AGE_TRAIT, DOB_DEFERRED_TRAIT} from '@app/api/user/UserTraits';
+import {deriveDominantAvatarColor} from '@app/api/utils/AvatarColorUtils';
 import {EmailDeliveryStates} from '@fluxer/constants/src/AccountConfigConstants';
 import {DeletionReasons} from '@fluxer/constants/src/Core';
 import {isPlausibleDateOfBirth} from '@fluxer/constants/src/RegionalMinimumAge';
@@ -37,6 +39,7 @@ import {AccessDeniedError} from '@fluxer/errors/src/domains/core/AccessDeniedErr
 import {InputValidationError} from '@fluxer/errors/src/domains/core/InputValidationError';
 import {UnknownUserError} from '@fluxer/errors/src/domains/user/UnknownUserError';
 import type {
+	AdminUserAvatarUpdateRequest,
 	AdminUserClearFieldsRequest,
 	AdminUserCustomStatusClearRequest,
 	AdminUserCustomStatusClearResponse,
@@ -486,6 +489,61 @@ export class AdminUserProfileService {
 				['cleared_below_minimum_age', clearedBelowMinimumAge ? 'true' : 'false'],
 				['outside_plausible_range', isPlausibleAdminDateOfBirth(data.date_of_birth) ? 'false' : 'true'],
 			]),
+		});
+		return {
+			user: await mapUserToAdminResponse(updatedUser, cacheService, acls),
+		};
+	}
+
+	async setUserAvatar(
+		userId: UserID,
+		{avatar}: AdminUserAvatarUpdateRequest,
+		adminUserId: UserID,
+		auditLogReason: string | null,
+		acls: ReadonlySet<string>,
+	) {
+		const {users: userRepository, cache: cacheService} = this.deps.apiContext.services;
+		const {entityAssetService, auditService, userUpdateDeps} = this.deps;
+		const user = await userRepository.findUniqueAssert(userId);
+		if (avatar === null && !user.avatarHash) {
+			return {user: await mapUserToAdminResponse(user, cacheService, acls)};
+		}
+		const prepared = await entityAssetService.prepareAssetUpload({
+			assetType: 'avatar',
+			entityType: 'user',
+			entityId: user.id,
+			previousHash: user.avatarHash,
+			base64Image: avatar,
+			errorPath: 'avatar',
+		});
+		if (avatar !== null && prepared.newHash === user.avatarHash) {
+			return {user: await mapUserToAdminResponse(user, cacheService, acls)};
+		}
+		const updates: Partial<UserRow> = {
+			avatar_hash: prepared.newHash,
+			avatar_color:
+				avatar === null
+					? null
+					: prepared.imageBuffer
+						? await deriveDominantAvatarColor(prepared.imageBuffer)
+						: user.avatarColor,
+		};
+		let updatedUser: User;
+		try {
+			updatedUser = await userRepository.patchUpsert(user.id, updates, user.toRow());
+			await entityAssetService.commitAssetChanges([prepared]);
+		} catch (error) {
+			await entityAssetService.rollbackAssetUpload(prepared);
+			throw error;
+		}
+		await propagateUserUpdate(userUpdateDeps, user, updatedUser);
+		await auditService.createAuditLog({
+			adminUserId,
+			targetType: 'user',
+			targetId: BigInt(userId),
+			action: 'update_avatar',
+			auditLogReason,
+			metadata: new Map([['avatar_hash', updates.avatar_hash ?? '']]),
 		});
 		return {
 			user: await mapUserToAdminResponse(updatedUser, cacheService, acls),

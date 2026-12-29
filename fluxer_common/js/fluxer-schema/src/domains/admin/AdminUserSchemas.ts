@@ -20,6 +20,7 @@ import {AdminProfileBadgeResponse} from '@fluxer/schema/src/domains/user/Profile
 import {HarvestStatusResponseSchema} from '@fluxer/schema/src/domains/user/UserHarvestSchemas';
 import {CustomStatusResponse} from '@fluxer/schema/src/domains/user/UserResponseSchemas';
 import {CalendarDateType} from '@fluxer/schema/src/primitives/DateValidators';
+import {createBase64ImageType} from '@fluxer/schema/src/primitives/FileValidators';
 import {createQueryIntegerType, QueryBooleanType} from '@fluxer/schema/src/primitives/QueryValidators';
 import {
 	createBitflagInt32Type,
@@ -705,6 +706,12 @@ export type AdminUserSystemStatusRequest = z.infer<typeof AdminUserSystemStatusR
 export const AdminUserUsernameUpdateRequest = ChangeUsernameRequest.omit({user_id: true});
 
 export type AdminUserUsernameUpdateRequest = z.infer<typeof AdminUserUsernameUpdateRequest>;
+
+export const AdminUserAvatarUpdateRequest = z.object({
+	avatar: createBase64ImageType().nullable().describe('Base64-encoded avatar data URI, or null to remove'),
+});
+
+export type AdminUserAvatarUpdateRequest = z.infer<typeof AdminUserAvatarUpdateRequest>;
 
 export const AdminUserEmailUpdateRequest = ChangeEmailRequest.omit({user_id: true});
 

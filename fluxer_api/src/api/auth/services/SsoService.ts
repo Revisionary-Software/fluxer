@@ -17,6 +17,7 @@ import {assertEmailNotBlocklisted, isEmailBlocklisted} from '@app/api/auth/Email
 import {
 	discoveredHttpsUrl,
 	exchangeAuthorizationCode,
+	fetchProviderAvatar,
 	fetchUserInfo,
 	ProviderExchangeError,
 	type ProviderTokens,
@@ -40,6 +41,7 @@ import {EMPTY_USER_ROW, type UserRow} from '@app/api/database/types/UserTypes';
 import type {GuildRepository} from '@app/api/guild/repositories/GuildRepository';
 import type {GuildMemberService} from '@app/api/guild/services/GuildMemberService';
 import type {DiscriminatorService} from '@app/api/infrastructure/DiscriminatorService';
+import type {EntityAssetService} from '@app/api/infrastructure/EntityAssetService';
 import {emitProductEvent} from '@app/api/infrastructure/events/ProductEvents';
 import type {KVActivityTracker} from '@app/api/infrastructure/KVActivityTracker';
 import {isTagStyleMigrating} from '@app/api/instance/AccountIdentityModeCache';
@@ -61,7 +63,11 @@ import {createRequestCache, type RequestCache} from '@app/api/middleware/Request
 import type {User} from '@app/api/models/User';
 import {UserSettings} from '@app/api/models/UserSettings';
 import {enqueueStripeCustomerEmailSync} from '@app/api/stripe/StripeCustomer';
-import type {PartialUserChangePropagationDeps} from '@app/api/user/services/PartialUserChangePropagation';
+import {
+	type PartialUserChangePropagationDeps,
+	propagateUserUpdate,
+} from '@app/api/user/services/PartialUserChangePropagation';
+import {deriveDominantAvatarColor} from '@app/api/utils/AvatarColorUtils';
 import {
 	deriveAvailableUsername,
 	isUsernameTakenError,
@@ -155,6 +161,7 @@ interface ResolvedSsoClaims {
 	emailVerified: boolean;
 	preferredUsername: string | null;
 	name: string | null;
+	picture: string | null;
 	sub: string;
 	groups: Array<string> | null;
 	groupsOverage: boolean;
@@ -299,6 +306,7 @@ function parseTestProviderClaims(rawPayload: string, groupsClaim: string): Resol
 			emailVerified: true,
 			preferredUsername: null,
 			name: 'Test SSO User',
+			picture: null,
 			sub: normalizeSsoSubject(email),
 			groups: null,
 			groupsOverage: false,
@@ -315,6 +323,7 @@ function parseTestProviderClaims(rawPayload: string, groupsClaim: string): Resol
 		emailVerified: email !== null && (coerceEmailVerified(parsed['email_verified']) ?? true),
 		preferredUsername: readTrimmedClaim(parsed, 'preferred_username'),
 		name: readDisplayName(parsed),
+		picture: readTrimmedClaim(parsed, 'picture'),
 		sub: normalizeSsoSubject(sub),
 		groups: readGroupsClaim(parsed, groupsClaim),
 		groupsOverage: hasGroupsOverage(parsed, groupsClaim),
@@ -439,6 +448,7 @@ export class SsoService {
 		private readonly guildMemberService: GuildMemberService,
 		private readonly userUpdateDeps: PartialUserChangePropagationDeps,
 		private readonly guildRepository: GuildRepository,
+		private readonly entityAssetService?: EntityAssetService,
 	) {}
 
 	async getPublicStatus(): Promise<PublicSsoStatus> {
@@ -858,6 +868,63 @@ export class SsoService {
 		if (!user.isBot && (await this.takesUsernameFromProvider(config))) {
 			await this.syncProviderUsername(user, claims);
 		}
+		if (!user.isBot && claims.picture) {
+			await this.syncProviderAvatar(user, claims.picture, config);
+		}
+	}
+
+	private async syncProviderAvatar(user: User, pictureUrl: string, config: ResolvedSsoConfig): Promise<void> {
+		if (!this.entityAssetService) {
+			return;
+		}
+		const allowedOrigins: Array<string> = [];
+		for (const candidate of [config.issuerForVerification, config.userInfoUrl]) {
+			if (!candidate) continue;
+			try {
+				allowedOrigins.push(new URL(candidate).origin);
+			} catch {
+				// ignore malformed config URLs
+			}
+		}
+		if (allowedOrigins.length === 0) {
+			return;
+		}
+		try {
+			const dataUri = await fetchProviderAvatar(pictureUrl, allowedOrigins);
+			if (!dataUri) {
+				return;
+			}
+			const latest = (await this.apiContext.services.users.findUnique(user.id)) ?? user;
+			const prepared = await this.entityAssetService.prepareAssetUpload({
+				assetType: 'avatar',
+				entityType: 'user',
+				entityId: latest.id,
+				previousHash: latest.avatarHash,
+				base64Image: dataUri,
+				errorPath: 'avatar',
+			});
+			if (prepared.newHash === latest.avatarHash) {
+				return;
+			}
+			const updates: Partial<UserRow> = {
+				avatar_hash: prepared.newHash,
+				avatar_color: prepared.imageBuffer
+					? await deriveDominantAvatarColor(prepared.imageBuffer)
+					: latest.avatarColor,
+			};
+			let updatedUser: User;
+			try {
+				updatedUser = await this.apiContext.services.users.patchUpsert(latest.id, updates, latest.toRow());
+				await this.entityAssetService.commitAssetChanges([prepared]);
+			} catch (error) {
+				await this.entityAssetService.rollbackAssetUpload(prepared);
+				throw error;
+			}
+			await propagateUserUpdate(this.userUpdateDeps, latest, updatedUser);
+			getLogger().info({user_id: latest.id.toString(), avatar_hash: updates.avatar_hash}, 'Synced avatar from SSO provider');
+		} catch (error) {
+			getLogger().warn({error, user_id: user.id.toString()}, 'Failed to sync avatar from SSO provider');
+		}
 	}
 
 	private async syncEnforcedEmail(user: User, email: string): Promise<void> {
@@ -1159,6 +1226,7 @@ export class SsoService {
 			preferredUsername:
 				readTrimmedClaim(claims, 'preferred_username') ?? readTrimmedClaim(userInfo, 'preferred_username'),
 			name: readDisplayName(claims) ?? readDisplayName(userInfo),
+			picture: readTrimmedClaim(claims, 'picture') ?? readTrimmedClaim(userInfo, 'picture'),
 			sub,
 			groups:
 				readGroupsClaim(claims, config.groupsClaim ?? DEFAULT_GROUPS_CLAIM) ??

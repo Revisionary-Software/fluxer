@@ -32,6 +32,7 @@ import {
 	AdminPasswordResetLinkResponse,
 	AdminSignInLinkResponse,
 	AdminUserAclsRequest,
+	AdminUserAvatarUpdateRequest,
 	AdminUserBotStatusRequest,
 	AdminUserChangeLogQuery,
 	AdminUserClearFieldsRequest,
@@ -828,6 +829,38 @@ export function UserAdminController(app: HonoApp) {
 			return ctx.json(
 				await adminService.userService.profileService.setUserSystemStatus(
 					{user_id: userId, ...ctx.req.valid('json')},
+					adminUserId,
+					auditLogReason,
+					adminUserAcls,
+				),
+			);
+		},
+	);
+	app.patch(
+		'/admin/users/:user_id/avatar',
+		RateLimitMiddleware(RateLimitConfigs.ADMIN_USER_MODIFY),
+		requireAdminACL(AdminACLs.USER_UPDATE_PROFILE),
+		Validator('param', UserIdParam),
+		Validator('json', AdminUserAvatarUpdateRequest),
+		OpenAPI({
+			operationId: 'update_admin_user_avatar',
+			summary: 'Set or clear user avatar',
+			responseSchema: UserMutationResponse,
+			statusCode: 200,
+			security: 'adminApiKey',
+			tags: 'Admin',
+			description: 'Sets or clears the avatar of a user. Requires the USER_UPDATE_PROFILE permission.',
+		}),
+		async (ctx) => {
+			const adminService = ctx.get('adminService');
+			const adminUserId = ctx.get('adminUserId');
+			const auditLogReason = ctx.get('auditLogReason');
+			const adminUserAcls = ctx.get('adminUserAcls');
+			const {user_id: userId} = ctx.req.valid('param');
+			return ctx.json(
+				await adminService.userService.profileService.setUserAvatar(
+					createUserID(userId),
+					ctx.req.valid('json'),
 					adminUserId,
 					auditLogReason,
 					adminUserAcls,
