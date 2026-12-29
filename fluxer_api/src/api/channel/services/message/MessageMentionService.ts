@@ -125,6 +125,12 @@ export class MessageMentionService {
 			mentionsEveryone = false;
 			mentionsHere = false;
 		}
+		if (process.env.FLUXER_RESTRICT_MENTIONS_TO_STAFF === 'true' && !canMentionEveryone && !isDMChannel) {
+			userMentions.clear();
+			roleMentions.clear();
+			mentionsEveryone = false;
+			mentionsHere = false;
+		}
 		return {userMentions, roleMentions, channelMentions, flags: flags | sendableFlags, mentionsEveryone, mentionsHere};
 	}
 
